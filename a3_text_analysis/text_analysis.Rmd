@@ -1,0 +1,576 @@
+---
+title: "Text analysis"
+author: "Lai Carson"
+date: "2025-06-11"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Libraries
+```{r}
+rm(list = ls())
+
+# Install libraries
+# install.packages("tm")
+# install.packages("slam")
+# install.packages("SnowballC")
+# install.packages("proxy")
+# install.packages("ggplot2")
+# install.packages("SentimentAnalysis")
+# install.packages("dplyr")
+# install.packages("tidyr")
+# install.packages("igraph")
+
+# Load libraries
+library(slam)
+library(tm)
+library(SnowballC)
+library(proxy)
+library(ggplot2)
+library(SentimentAnalysis)
+library(dplyr)
+library(tidyr)
+library(igraph)
+```
+
+# Question 2
+```{r}
+# ===== Question 2 =====
+
+# Load data from CSV
+articles <- read.csv("documents.csv")
+
+# Create corpus with article text and unique IDs
+articles <- data.frame(doc_id = articles$id, text = articles$text)
+docs.r <- Corpus(DataframeSource(articles))
+
+# Use UTF8 encoding for documents
+# Texts contain special characters, e.g. dollar symbols
+encode <- content_transformer(function(x) {
+  iconv(x, from = "", to = "UTF-8", sub = "")
+})
+docs.r <- tm_map(docs.r, encode) # Apply transformation
+```
+
+# Question 3
+```{r}
+# ===== Question 3 =====
+
+# Text processing
+
+# Tokenise
+docs <- tm_map(docs.r, removeNumbers)
+docs <- tm_map(docs, removePunctuation)
+
+# Case normalisation
+docs <- tm_map(docs, content_transformer(tolower))
+
+# Filtering
+docs <- tm_map(docs, removeWords, stopwords("english"))
+# These are news articles
+# Replace all common interview/dialogue terms with whitespace
+toSpace <- content_transformer(
+  function(x, pattern) gsub(pattern, " ", x))
+docs <- tm_map(docs, toSpace, "bbc") # All docs are from BBC
+docs <- tm_map(docs, toSpace, "said") # Common dialogue term
+docs <- tm_map(docs, toSpace, "say") # Common dialogue term
+docs <- tm_map(docs, toSpace, "told") # Common dialogue term
+
+# Strip extra whitespaces
+docs <- tm_map(docs, stripWhitespace)
+
+# Stemming
+docs <- tm_map(docs, stemDocument, language = "english")
+
+# Create DTM from corpus
+dtm <- DocumentTermMatrix(docs) 
+
+# Remove sparse terms
+dtms <- removeSparseTerms(dtm, 0.65)
+#dim(dtms)
+#inspect(dtms)
+
+# Sort tokens by total freq. (across all docs)
+# Sum word frequencies
+dtms <- as.matrix(dtms)
+freq <- colSums(dtms)
+
+# Order by freq.
+ord <- order(freq)
+freq <- as.data.frame(as.table(freq))
+freq.sorted <- freq[order(-freq$Freq),]
+```
+
+```{r}
+# Get top 10 most frequent tokens
+t.high <- head(freq.sorted, 10)
+colnames(t.high) <- c("token", "freq")
+
+# Column chart
+ggplot(
+  t.high, 
+  aes(x = reorder(token, freq), y = freq)) +
+  geom_bar(stat = "identity") +
+  coord_flip() +
+  labs(
+    title = "Top 10 Most Frequent Tokens in Corpus", 
+    x = "Tokens", 
+    y = "Frequency") +
+  theme(
+    plot.title = element_text(hjust = 0.5)
+  )
+```
+
+
+```{r}
+# Get top 10 least frequent terms
+t.low <- tail(freq.sorted, 10)
+colnames(t.low) <- c("token", "freq")
+
+# Column chart
+ggplot(
+  t.low, 
+  aes(x = reorder(token, freq), y = freq)) +
+  geom_bar(stat = "identity") +
+  coord_flip() +
+  labs(
+    title = "Top 10 Least Frequent Tokens in Corpus", 
+    x = "Tokens", 
+    y = "Frequency") +
+  theme(
+    plot.title = element_text(hjust = 0.5)
+  )
+```
+
+```{r}
+# Remove tokens unlikely to help with clustering
+remove <- c("now", "time", "two", "take")
+dtms <- dtms[, !(colnames(dtms) %in% remove)]
+#dim(dtms)
+```
+
+# Question 4
+```{r}
+# ===== Question 4 =====
+
+# Clustering using cosine distance
+distmatrix = proxy::dist(dtms, method = "cosine")
+fit = hclust(distmatrix, method = "ward.D")
+
+# Cut the dendrogram into 3 clusters
+clusters <- cutree(fit, k = 3)
+#clusters
+
+# Visualise clusters by drawing rectangles
+plot(fit, hang = -1, main = "News Article Dendrogram with 3 Clusters")
+rect.hclust(fit, k = 3, border = "red")
+```
+
+```{r}
+# Genres corresponding to each document, in order
+genres <- c(
+  "business", "business", "business", "business", "business",
+  "business", "business", "sports", "sports", "sports", "sports",
+  "sports", "sports", "sports", "entertainment", "entertainment",
+  "entertainment", "entertainment", "entertainment",
+  "entertainment", "entertainment"
+)
+
+# Build a confusion matrix to calculate accuracy
+conf <- table(Genres = genres, Clusters = clusters)
+conf
+
+# NOTE: Diagonal is already maximised; no re-ordering
+```
+
+```{r}
+accuracy <- sum(diag(conf)) / sum(conf)
+accuracy
+```
+# Question 5
+```{r}
+# ===== Question 5 =====
+
+# Perform sentiment analysis
+sentiment <- analyzeSentiment(docs.r)
+
+# Get genres of documents (in order)
+genrelist <- as.data.frame(as.table(summary(docs.r)))
+genrelist <- head(genrelist, nrow(sentiment))
+genrelist$ID <- substr(genrelist$Var1, 1, 1)
+genrelist <- as.data.frame(genrelist[,4])
+colnames(genrelist) <- "Genre"
+
+# Append sentiment obtained from analysis to genre
+sentiment <- cbind(genrelist, sentiment)
+
+# Get genre and QDAP sentiment
+sentiment <- sentiment[,c(1,13:15)]
+
+# To long form (for ggplot)
+sentiment.long <- sentiment %>%
+  gather(
+    key = "measure", value = "value",
+    SentimentQDAP,
+    PositivityQDAP,
+    NegativityQDAP
+  )
+
+# Boxplot - sentiment of documents, faceted by genres
+ggplot(
+  sentiment.long, 
+  aes(x = Genre, y = value, fill = Genre)) +
+  geom_boxplot() +
+  facet_wrap(~ measure, scales = "free", ncol = 4) +
+  labs(
+    title = "Boxplot of QDAP Sentiment Measures by Genre",
+    x = "Genre",
+    y = "Value"
+  ) + 
+  theme(
+    plot.title = element_text(hjust = 0.5)
+  )
+```
+
+```{r}
+# Augmented DTM for qualitative cluster analysis
+aug.dtms = as.data.frame(cbind(dtms, genres, clusters))
+aug.dtms = aug.dtms[(order(aug.dtms$clusters)),]
+#write.csv(aug.dtms, "augmented_dtms.csv")
+```
+
+```{r}
+# NegativityQDAP for b and e
+lhs = sentiment[sentiment$Genre == "b", 3]
+rhs = sentiment[sentiment$Genre == "e", 3]
+t.test(lhs, rhs, alternative = "greater")
+```
+```{r}
+# NegativityQDAP for s and e
+lhs = sentiment[sentiment$Genre == "s", 3]
+rhs = sentiment[sentiment$Genre == "e", 3]
+t.test(lhs, rhs, alternative = "greater")
+```
+```{r}
+# PositivityQDAP for e and b (not significant)
+lhs = sentiment[sentiment$Genre == "e", 4]
+rhs = sentiment[sentiment$Genre == "b", 4]
+t.test(lhs, rhs, alternative = "greater")
+```
+
+```{r}
+# PositivityQDAP for e and s
+lhs = sentiment[sentiment$Genre == "e", 4]
+rhs = sentiment[sentiment$Genre == "s", 4]
+t.test(lhs, rhs, alternative = "greater")
+```
+```{r}
+# PositivityQDAP for b and s
+lhs = sentiment[sentiment$Genre == "b", 4]
+rhs = sentiment[sentiment$Genre == "s", 4]
+t.test(lhs, rhs, alternative = "greater")
+```
+
+```{r}
+# SentimentQDAP for e and b
+lhs = sentiment[sentiment$Genre == "e", 2]
+rhs = sentiment[sentiment$Genre == "b", 2]
+t.test(lhs, rhs, alternative = "greater")
+```
+```{r}
+# SentimentQDAP for e and s
+lhs = sentiment[sentiment$Genre == "e", 2]
+rhs = sentiment[sentiment$Genre == "s", 2]
+t.test(lhs, rhs, alternative = "greater")
+```
+
+# Question 6
+```{r}
+# ===== Question 6 =====
+
+# Convert to original DTM to binary matrix
+dtms.b <- as.matrix((dtms > 0) + 0)
+
+# Multiply binary matrix with transpose
+article.m <- dtms.b %*% t(dtms.b)
+
+# Set leading diagonal to 0
+diag(article.m) <- 0
+
+# Plot document network
+a.net = graph_from_adjacency_matrix(
+  article.m, mode = "undirected", weighted = TRUE)
+plot(a.net)
+```
+```{r}
+# Check degree of each vertex
+# As an estimate or document importance
+degree(a.net) 
+```
+
+```{r}
+# Improved document network
+# Compute and store centrality measures
+a.deg <- as.table(degree(a.net))
+a.cl <- as.table(closeness(a.net))
+a.bet <- as.table(betweenness(a.net))
+a.eig = as.table(evcent(a.net)$vector)
+
+a.cent <- as.data.frame(rbind(a.deg, a.cl, a.bet, a.eig))
+a.cent <- t(a.cent)
+```
+
+```{r}
+# Vertex size represents centrality (eigenvector)
+# Sizes scaled 15 to 25 to make difference clearer
+a.cent.scaled <- 15 + ((a.eig - min(a.eig)) / (max(a.eig) - min(a.eig))) * (25 - 15)
+V(a.net)$size <- a.cent.scaled
+
+# Vertex width represents weight
+min.weight <- min(E(a.net)$weight)
+max.weight <- max(E(a.net)$weight)
+
+E(a.net)$width <- E(a.net)$weight/5
+
+# Also change opacity based on weight
+# So difference clearer
+# Scaled 0.1 to 1
+edge.alpha <- 0.1 + ((E(a.net)$weight - min.weight) / 
+                    (max.weight - min.weight)) * (1 - 0.1)
+
+E(a.net)$color <- rgb(0.3, 0.3, 0.3, alpha = edge.alpha)
+
+# Vertex colour represents group
+# Group (by genre)
+clp <- cluster_optimal(a.net)
+# clp <- cluster_edge_betweenness(a.net)
+# clp <- cluster_fast_greedy(a.net)
+# clp <- cluster_leading_eigen(a.net)
+# clp <- cluster_label_prop(a.net)
+
+# Assign groupings to vertices
+V(a.net)$community <- clp$membership
+
+# Define colours for groups
+colrs <- adjustcolor(
+  c(
+    "aquamarine3", 
+    "gold",
+    "tomato",
+    "yellowgreen")
+)
+
+# Plot network
+par(mar=c(1,1,1,1)) # Reduce plot margins
+plot(
+  a.net,
+  layout = layout_with_fr(a.net), # Minimise overlapping edges
+  vertex.color=colrs[V(a.net)$community], # Colour by group
+  vertex.frame.color="black",
+  vertex.label.color="black"
+)
+```
+
+# Question 7
+```{r}
+# ===== Question 7 =====
+
+# Convert to original DTM to binary matrix
+dtms.b <- as.matrix((dtms > 0) + 0)
+
+# Multiply transpose with binary matrix
+token.m <- t(dtms.b) %*% dtms.b
+
+# Set diagonal to 0
+diag(token.m) <- 0
+
+# Plot network
+t.net = graph_from_adjacency_matrix(
+  token.m, mode = "undirected", weighted = TRUE)
+plot(t.net)
+```
+```{r}
+# Improved token network
+# Compute and store centrality measures
+t.deg <- as.table(degree(t.net))
+t.cl <- as.table(closeness(t.net))
+t.bet <- as.table(betweenness(t.net))
+t.eig <- as.table(evcent(t.net)$vector)
+
+t.cent <- as.data.frame(rbind(t.deg, t.cl, t.bet, t.eig))
+t.cent <- t(t.cent)
+```
+
+```{r}
+# Vertex size represents centrality (betweenness)
+# Sizes scaled 15 to 25 to make difference clearer
+t.cent.scaled <- 15 + ((t.bet - min(t.bet)) / (max(t.bet) - min(t.bet))) * (25 - 15)
+V(t.net)$size <- t.cent.scaled
+
+# Vertex width represents weight
+min.weight <- min(E(t.net)$weight)
+max.weight <- max(E(t.net)$weight)
+
+# Scaled 0.2 to 3
+E(t.net)$width <- 0.2 + ((E(t.net)$weight - min.weight) / 
+                     (max.weight - min.weight)) * (3 - 0.2)
+
+# Also change opacity based on weight
+# So difference clearer
+# Scaled 0.1 to 1
+edge.alpha <- 0.1 + ((E(t.net)$weight - min.weight) / 
+                     (max.weight - min.weight)) * (1 - 0.1)
+E(t.net)$color <- rgb(0.3, 0.3, 0.3, alpha = edge.alpha)
+
+# Vertex colour represents group
+# Group (by genre)
+t.clp <- cluster_optimal(t.net)
+
+# Assign groupings to vertices
+V(t.net)$community <- membership(t.clp)
+
+# Define colours for groups
+colrs <- adjustcolor(
+  c(
+    "aquamarine3", 
+    "gold",
+    "tomato",
+    "yellowgreen")
+)
+
+# Plot network
+par(mar = c(1, 1, 1, 1)) 
+plot(
+  t.net,
+  layout = layout_with_fr(t.net), # Minimise overlapping edges
+  vertex.color = colrs[V(t.net)$community], # Group colour
+  vertex.frame.color = "black",
+  vertex.label.color = "black"
+)
+```
+
+# Question 8
+```{r}
+# ===== Question 8 =====
+
+# Duplicate DTM
+dtmsa <- as.data.frame(dtms)
+dtmsa$ABS <- rownames(dtmsa) # Assign rownames
+dtmsb = data.frame()
+
+# Make document-token pairs
+for (i in 1:nrow(dtmsa)){
+  for (j in 1:(ncol(dtmsa)-1)){
+    touse = cbind(dtmsa[i,j], dtmsa[i,ncol(dtmsa)], # Weight
+    colnames(dtmsa[j])) # Token name 
+    dtmsb = rbind(dtmsb, touse) # Combine pair with weight
+  } 
+}
+
+colnames(dtmsb) = c("weight", "abs", "token")
+dtmsc = dtmsb[dtmsb$weight != 0,] # Remove 0 weights - no connection
+dtmsc = dtmsc[,c(2,3,1)] # In correct order
+```
+
+```{r}
+# Create network from data frame
+g <- graph.data.frame(dtmsc, directed=FALSE)
+plot(g)
+```
+
+```{r}
+# Vertex type - either document or token
+V(g)$type <- bipartite_mapping(g)$type
+
+# Compute and store centrality measures
+deg <- degree(g)
+bet <- betweenness(g)
+clos <- closeness(g)
+eig <- eigen_centrality(g)$vector
+
+# Vertex size represents centrality
+g.size.scaled <- numeric(length(V(g)))
+
+# For DOCUMENT use EIGENVECTOR
+# Scale size 5 to 9
+docs.bi.cent <- eig[V(g)$type == FALSE]
+scaled.docs.bi.cent <- 5 + ((docs.bi.cent - min(docs.bi.cent)) / (max(docs.bi.cent) - min(docs.bi.cent))) * (9 - 5)
+g.size.scaled[V(g)$type == FALSE] <- scaled.docs.bi.cent
+
+# For TOKENS use BETWEENNESS
+# Scale size 5 to 9
+tokens.bi.cent <- deg[V(g)$type == TRUE]
+scaled.tokens.bi.cent <- 5 + ((tokens.bi.cent - min(tokens.bi.cent)) / (max(tokens.bi.cent) - min(tokens.bi.cent))) * (9 - 5)
+g.size.scaled[V(g)$type == TRUE] <- scaled.tokens.bi.cent
+
+# Assign sizes to graph
+V(g)$size <- g.size.scaled
+
+# Edge width represents weight
+E(g)$weight <- as.numeric(E(g)$weight)
+min.weight <- min(E(g)$weight)
+max.weight <- max(E(g)$weight)
+
+# Scale edge width from 0.4 to 4
+E(g)$width <- 0.4 + ((E(g)$weight - min.weight) / (max.weight - min.weight)) * (4 - 0.4)
+
+# Change opacity based on weights
+# So difference clearer
+# Scale alpha from 0.2 to 1
+edge.alpha <- 0.2 + ((E(g)$weight - min.weight) / 
+                     (max.weight - min.weight)) * (1 - 0.2)
+E(g)$color <- rgb(0.3, 0.3, 0.3, alpha = edge.alpha)
+
+# Colour vertices based on group
+# Group
+g.clp <- cluster_leading_eigen(g)
+
+# Assign groupings to vertices
+V(g)$community <- membership(g.clp)
+
+# Define colours for groups
+colrs <- adjustcolor(
+  c(
+    "aquamarine3", 
+    "gold",
+    "tomato",
+    "yellowgreen",
+    "darkorchid3",
+    "cornflowerblue"
+  )
+)
+
+# Bipartite layout
+l <- layout_as_bipartite(g)
+
+# Make graph neater
+# Identify the top layer (Y=1)
+top.nodes <- which(l[,2] == 1) # documents
+bot.nodes <- which(l[,2] == 0) # tokens
+
+# Calculate evenly spaced X positions for vertices
+top.x <- seq(0, 31, length.out = sum(V(g)$type == FALSE))
+bot.x <- seq(0, 31, length.out = sum(V(g)$type == TRUE))
+
+# Assign new x-coord positions
+l[top.nodes, 1] <- top.x
+l[bot.nodes, 1] <- bot.x
+
+# Modify other aesthetics of graph
+V(g)$label.color <- "black"
+V(g)$label.font <- 2
+V(g)$label.cex <- 0.6
+V(g)$frame.color <-  "black"
+
+# Plot network
+par(mar = c(1, 1, 1, 1)) 
+plot(
+  g,
+  layout = l,
+  asp = 0.2, # Stretch graph horizontally
+  vertex.color = colrs[V(g)$community], # Group colour
+)
+```
